@@ -1,0 +1,69 @@
+#### CPU-only, headless demo image for drl_grasping.
+####
+#### Based on the upstream prebuilt image `andrejorsula/drl_grasping:2.0.0` (Docker Hub, ~12 GB
+#### compressed / ~25 GB on disk; built from the repository `Dockerfile`: Ubuntu 20.04, CUDA 11.4
+#### cudagl, ROS 2 Galactic, Ignition Fortress, MoveIt 2, gym-ignition, O-CNN, model datasets).
+#### This layer overlays the local checkout (only drl_grasping is rebuilt), adds the demo scripts
+#### and Mesa/Xvfb for software rendering. No NVIDIA GPU or nvidia-container runtime is needed.
+####
+#### Build (from the repository root):
+####   docker build -f docker/Dockerfile.demo -t drl_grasping:demo .
+####
+#### Run the headless end-to-end demo (random agent in Grasp-Octree-Gazebo-v0 with Panda,
+#### 2 episodes x 100 steps, ~4 min on CPU; prints "[demo] RESULT: PASS|FAIL", exits with 0|1):
+####   docker run --rm --name dg_demo -e ROS_DOMAIN_ID=23 --shm-size=1g drl_grasping:demo
+#### Options (environment variables, see docker/demo/run_demo.bash):
+####   -e DEMO_ENV=Grasp-Gazebo-v0 (state obs, no rendering, ~2x faster) | Reach-Gazebo-v0 | ...
+####   -e DEMO_ROBOT=panda|lunalab_summit_xl_gen  -e DEMO_EPISODES=N  -e DEMO_SEED=N
+####   -e DEMO_TIMEOUT=900  -e DEMO_LOG_LEVEL=warn  -e DEMO_XVFB=auto|0|1
+#### Camera/octree observations render with ogre2 on the CPU inside Xvfb + Mesa llvmpipe
+#### (enabled automatically for *Image*/*Octree* env IDs when no DISPLAY is given).
+####
+#### Optional GUI (RViz 2 + Gazebo GUI client) on the host X server:
+####   xhost +local:root
+####   docker run --rm --name dg_gui -e ROS_DOMAIN_ID=23 --shm-size=1g \
+####     -e DISPLAY -v /tmp/.X11-unix:/tmp/.X11-unix -e DEMO_GUI=1 drl_grasping:demo
+####
+#### Interactive shell (workspace sourced by the upstream entrypoint):
+####   docker run --rm -it --name dg_shell -e ROS_DOMAIN_ID=23 drl_grasping:demo bash
+####   # then e.g.: ros2 launch drl_grasping random_agent.launch.py robot_model:=panda \
+####   #   env:=Reach-Gazebo-v0 check_env:=false render:=false enable_rviz:=false
+ARG BASE_IMAGE=andrejorsula/drl_grasping:2.0.0
+FROM ${BASE_IMAGE}
+
+SHELL ["/bin/bash", "-c"]
+
+### Software rendering (Mesa llvmpipe) and a virtual X server for headless ogre2 sensors.
+### The ROS apt key in the base image has expired (EXPKEYSIG F42ED6FBAB17C654), so the
+### sources.list.d entries (ROS 2, CUDA) are skipped and only Ubuntu focal sources are used.
+RUN apt-get -o Dir::Etc::sourceparts=- update && \
+    DEBIAN_FRONTEND=noninteractive apt-get -o Dir::Etc::sourceparts=- install -yq --no-install-recommends \
+    libegl-mesa0 \
+    libgl1-mesa-dri \
+    libglx-mesa0 \
+    mesa-utils \
+    procps \
+    xvfb && \
+    rm -rf /var/lib/apt/lists/*
+
+### Overlay the local checkout and rebuild only drl_grasping
+COPY ./ ${WS_SRC_DIR}/drl_grasping/
+RUN source /opt/ros/${ROS_DISTRO}/setup.bash && \
+    cd ${WS_DIR} && \
+    colcon build --merge-install --symlink-install --packages-select drl_grasping \
+    --cmake-args "-DCMAKE_BUILD_TYPE=Release" && \
+    rm -rf ${WS_LOG_DIR} && \
+    chmod +x ${WS_SRC_DIR}/drl_grasping/docker/demo/*.bash ${WS_SRC_DIR}/drl_grasping/docker/demo/*.py
+
+### CPU-only defaults
+## (the base image bakes in DISPLAY=:0 and XAUTHORITY for its run.bash; clear them so that
+## the demo is headless unless `-e DISPLAY` is passed)
+ENV LIBGL_ALWAYS_SOFTWARE=1 \
+    CUDA_VISIBLE_DEVICES="" \
+    DISPLAY="" \
+    XAUTHORITY="" \
+    QT_X11_NO_MITSHM=1
+
+WORKDIR ${HOME}
+## The upstream ENTRYPOINT (sources the workspace, configures CycloneDDS/IGN_PARTITION) is kept
+CMD ["/root/ws/src/drl_grasping/docker/demo/run_demo.bash"]

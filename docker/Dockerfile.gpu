@@ -1,0 +1,44 @@
+#### GPU (NVIDIA), headless variant of the drl_grasping demo.
+####
+#### Layered on the CPU demo image (docker/Dockerfile.demo). Camera/octree observations are rendered
+#### by Ignition Fortress' ogre2 engine on the NVIDIA GPU WITHOUT an X server on the host:
+#### ogre2 opens a GLX context on Xvfb, and VirtualGL (EGL back end) redirects all OpenGL rendering
+#### to the GPU through EGL. (Fortress' own --headless-rendering server flag cannot be used because
+#### gym-ignition creates the Gazebo server itself.) PyTorch/O-CNN run on CUDA (no training: the
+#### demo steps the environment with random actions and runs inference only).
+####
+#### Build (from the repository root, after building the CPU demo image):
+####   docker build -f docker/Dockerfile.demo -t drl_grasping:demo .
+####   docker build -f docker/Dockerfile.gpu  -t drl_grasping:gpu  .
+####
+#### Run (needs the NVIDIA driver + nvidia-container-toolkit; prints "[demo] RESULT: PASS|FAIL"):
+####   docker run --rm --name dg_gpu --gpus all -e ROS_DOMAIN_ID=24 --shm-size=1g drl_grasping:gpu
+####   docker run --rm --name dg_gpu --gpus all -e ROS_DOMAIN_ID=24 --shm-size=1g \
+####       -e DEMO_ENV=GraspPlanetary-OctreeWithColor-Gazebo-v0 -e DEMO_ROBOT=lunalab_summit_xl_gen drl_grasping:gpu
+####   # Same options as the CPU demo (DEMO_ENV, DEMO_ROBOT, DEMO_EPISODES, ...), plus
+####   # DEMO_AGENT=demo_policy_agent.py (default): actions from the TQC OctreeCnnPolicy (hyperparams/tqc.yml
+####   # policy_kwargs, random weights) on CUDA, inference only; DEMO_AGENT=demo_random_agent.py: random actions.
+FROM drl_grasping:demo
+
+SHELL ["/bin/bash", "-c"]
+
+ARG VIRTUALGL_VERSION=3.1.1
+RUN apt-get -o Dir::Etc::sourceparts=- update && \
+    DEBIAN_FRONTEND=noninteractive apt-get -o Dir::Etc::sourceparts=- install -yq --no-install-recommends \
+    libegl1 libxtst6 libxv1 libglu1-mesa wget && \
+    wget -q -O /tmp/vgl.deb \
+    "https://github.com/VirtualGL/virtualgl/releases/download/${VIRTUALGL_VERSION}/virtualgl_${VIRTUALGL_VERSION}_amd64.deb" && \
+    dpkg -i /tmp/vgl.deb && rm /tmp/vgl.deb && \
+    rm -rf /var/lib/apt/lists/*
+
+## Undo the CPU-only defaults of Dockerfile.demo; expose graphics + compute driver libraries
+ENV LIBGL_ALWAYS_SOFTWARE=0 \
+    CUDA_VISIBLE_DEVICES=0 \
+    NVIDIA_VISIBLE_DEVICES=all \
+    NVIDIA_DRIVER_CAPABILITIES=all
+
+## Replication scripts (the CPU demo image already contains the checkout; refresh docker/ only)
+COPY docker/ ${WS_SRC_DIR}/drl_grasping/docker/
+RUN chmod +x ${WS_SRC_DIR}/drl_grasping/docker/demo/*.bash ${WS_SRC_DIR}/drl_grasping/docker/demo/*.py
+
+CMD ["/root/ws/src/drl_grasping/docker/demo/run_demo_gpu.bash"]
